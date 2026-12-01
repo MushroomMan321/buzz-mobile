@@ -19,6 +19,183 @@ void agentPrefillTests() {
     expect(latest?.pubkeys, ['c' * 64]);
   });
 
+  test('the agent that spoke last addresses the composer', () {
+    final viewer = 'f' * 64;
+    final scout = 'a' * 64;
+    final ranger = 'c' * 64;
+    final person = 'b' * 64;
+    final agents = {scout, ranger};
+    TimelineMessage message(String id, String author, [List<String>? to]) =>
+        TimelineMessage(
+          id: id,
+          pubkey: author,
+          createdAt: 10,
+          content: '',
+          tags: [
+            for (final key in to ?? const <String>[]) ['p', key],
+          ],
+        );
+    // The prefill source as `messageId: pubkeys`.
+    String? source(List<TimelineMessage> messages) {
+      final result = agentPrefillSource(
+        own: latestOwnMessageMentions(messages, viewer: viewer),
+        reply: latestAgentReply(messages, viewer: viewer, agents: agents),
+      );
+      return result == null
+          ? null
+          : '${result.messageId}: ${result.pubkeys.join(',')}';
+    }
+
+    // An agent's update the viewer never tagged it for, a person after it.
+    expect(source([message('1', scout), message('2', person)]), '1: $scout');
+    // Only agents speaking after the viewer's latest message count.
+    expect(source([message('1', scout), message('2', viewer)]), '2: ');
+    // The last of several agents to speak wins.
+    expect(
+      source([
+        message('1', viewer, [scout]),
+        message('2', scout),
+        message('3', ranger),
+      ]),
+      '3: $ranger',
+    );
+    // An agent the viewer tagged keeps the viewer's whole group.
+    expect(
+      source([
+        message('1', viewer, [scout, ranger]),
+        message('2', ranger),
+      ]),
+      '2: $scout,$ranger',
+    );
+    // A person or system row is no agent.
+    expect(
+      latestAgentReply(
+        [
+          message('1', person),
+          TimelineMessage(
+            id: '2',
+            pubkey: scout,
+            createdAt: 10,
+            content: '',
+            isSystem: true,
+          ),
+        ],
+        viewer: viewer,
+        agents: agents,
+      ),
+      isNull,
+    );
+  });
+
+  testWidgets(
+    'prefills the agent that spoke last until the viewer changes it',
+    (tester) async {
+      final viewer = 'f' * 64;
+      final scout = 'a' * 64;
+      final ranger = 'c' * 64;
+      final person = 'b' * 64;
+      var scope = <TimelineMessage>[];
+      List<String>? sent;
+      TimelineMessage message(String id, String author, int at) =>
+          TimelineMessage(
+            id: id,
+            pubkey: author,
+            createdAt: at,
+            content: '',
+            tags: const [
+              ['h', 'channel-1'],
+            ],
+          );
+      Widget build() => _buildComposeBar(
+        uploadService: _testUploadService(nostr.Keys.generate().nsec),
+        currentPubkey: viewer,
+        channels: [_makeCurrentChannel()],
+        loadMembers: () async => [
+          ChannelMember(
+            pubkey: scout,
+            displayName: 'Scout',
+            role: 'bot',
+            joinedAt: DateTime(2025),
+          ),
+          ChannelMember(
+            pubkey: ranger,
+            displayName: 'Ranger',
+            role: 'bot',
+            joinedAt: DateTime(2025),
+          ),
+          ChannelMember(
+            pubkey: person,
+            displayName: 'Pat',
+            role: 'member',
+            joinedAt: DateTime(2025),
+          ),
+        ],
+        prefillScopeMessages: scope,
+        onSend: (_, mentions, {mediaTags = const []}) async => sent = mentions,
+      );
+      bool shows(String text) => find.text(text).evaluate().isNotEmpty;
+      // The collapsed composer previews its trimmed text, or the hint.
+      String text() => find.byType(TextField).evaluate().isNotEmpty
+          ? tester.widget<TextField>(find.byType(TextField)).controller!.text
+          : shows('@Ranger')
+          ? '@Ranger '
+          : shows('Message…')
+          ? ''
+          : 'unexpected';
+
+      // A person speaking is not addressed; an agent's update is, untagged.
+      scope = [message('1', person, 10)];
+      await tester.pumpWidget(build());
+      await tester.pumpAndSettle();
+      expect(shows('Message…'), isTrue);
+      scope = [...scope, message('2', scout, 20)];
+      await tester.pumpWidget(build());
+      await tester.pumpAndSettle();
+      expect(shows('@Scout'), isTrue);
+
+      // Answering it reaches the agent.
+      await tester.tap(find.text('@Scout'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), '@Scout thanks');
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+      await tester.pumpAndSettle();
+      expect(sent, [scout]);
+
+      // Another agent's later update addresses that agent instead...
+      scope = [
+        ...scope,
+        TimelineMessage(
+          id: '3',
+          pubkey: viewer,
+          createdAt: 30,
+          content: '@Scout thanks',
+          tags: [
+            const ['h', 'channel-1'],
+            ['p', scout],
+          ],
+        ),
+        message('4', ranger, 40),
+      ];
+      await tester.pumpWidget(build());
+      await tester.pumpAndSettle();
+      expect(text(), '@Ranger ');
+
+      // ...until the viewer changes who it is for, which sticks...
+      await tester.enterText(find.byType(TextField), '');
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(build());
+      await tester.pumpAndSettle();
+      expect(text(), isEmpty);
+
+      // ...until an agent speaks again.
+      scope = [...scope, message('5', ranger, 50)];
+      await tester.pumpWidget(build());
+      await tester.pumpAndSettle();
+      expect(text(), '@Ranger ');
+    },
+  );
+
   testWidgets('prefills the agents the viewer last tagged, never as a draft', (
     tester,
   ) async {

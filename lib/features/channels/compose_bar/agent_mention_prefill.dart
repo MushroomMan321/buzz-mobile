@@ -30,13 +30,58 @@ part of '../compose_bar.dart';
   return (messageId: latest.id, pubkeys: pubkeys);
 }
 
-/// Prefills an empty composer with the agents the viewer's latest message in
-/// this conversation notified, matching desktop's "remember mentioned agents".
+/// The newest message among [messages] that one of [agents] wrote after the
+/// viewer's latest message, with its author. Null when no agent has spoken
+/// since the viewer last did.
+///
+/// [messages] are in display order, oldest first, as for
+/// [latestOwnMessageMentions]. [agents] holds lowercase pubkeys.
+({String messageId, String pubkey})? latestAgentReply(
+  List<TimelineMessage> messages, {
+  required String? viewer,
+  required Set<String> agents,
+}) {
+  final me = viewer?.toLowerCase();
+  if (me == null || me.isEmpty || agents.isEmpty) return null;
+  for (final message in messages.reversed) {
+    if (message.isSystem) continue;
+    final author = message.pubkey.toLowerCase();
+    if (author == me) return null;
+    if (agents.contains(author)) {
+      return (messageId: message.id, pubkey: author);
+    }
+  }
+  return null;
+}
+
+/// Who an empty composer is addressed to: the agent that spoke last, so
+/// answering an agent's update reaches it without typing its name.
+///
+/// When no agent has spoken since the viewer's latest message, or the agent
+/// that did was one the viewer tagged, the viewer's own tags carry forward
+/// instead, so a group of agents stays addressed together. An agent's reply
+/// keys the result by its own message, so each new reply fills the composer
+/// again even after the viewer cleared an earlier prefill.
+({String messageId, List<String> pubkeys})? agentPrefillSource({
+  required ({String messageId, List<String> pubkeys})? own,
+  required ({String messageId, String pubkey})? reply,
+}) {
+  if (reply == null) return own;
+  final tagged = own?.pubkeys ?? const <String>[];
+  return (
+    messageId: reply.messageId,
+    pubkeys: tagged.contains(reply.pubkey) ? tagged : [reply.pubkey],
+  );
+}
+
+/// Prefills an empty composer with the agent that spoke last in this
+/// conversation, or else the agents the viewer's latest message notified,
+/// matching desktop's "remember mentioned agents" (see [agentPrefillSource]).
 ///
 /// The prefill is not a draft: [prefillText] holds it so the draft saver skips
 /// it until the viewer edits. Any edit ends the prefill for that message, so a
-/// removed agent stays removed until the composer is shown again or the
-/// viewer's latest message changes (as after a send).
+/// removed or replaced agent stays that way until the composer is shown again
+/// or a newer message changes who is addressed (as after a send or reply).
 void _useAgentMentionPrefill({
   required WidgetRef ref,
   required String channelId,
@@ -51,30 +96,62 @@ void _useAgentMentionPrefill({
   final viewer = ref.watch(currentPubkeyProvider);
   // The composer rebuilds on every keystroke; rescan only when the loaded
   // messages or the viewer change.
-  final source = useMemoized(
+  final own = useMemoized(
     () => scopeMessages == null
         ? null
         : latestOwnMessageMentions(scopeMessages, viewer: viewer),
     [scopeMessages, viewer],
   );
-  // Current members only: an agent that has left is not carried forward.
-  final members = source == null || source.pubkeys.isEmpty
+  // Current members only: an agent that has left is not carried forward, and
+  // only a member agent's reply addresses the composer.
+  // A reload keeps the last members it had, so who is addressed (and which
+  // message a clear settled) does not flip while it is in flight.
+  final lastMembers = useRef<List<ChannelMember>?>(null);
+  final liveMembers = scopeMessages == null
       ? null
       : ref.watch(channelMembersProvider(channelId)).asData?.value;
-  final memberCandidates = members == null
-      ? const <MentionCandidate>[]
-      : buildMentionCandidates(
-          members: members,
-          relayAgents: const [],
-          sharedChannelIds: const {},
-          userCache: ref.watch(userCacheProvider),
-          ownerByAgentPubkey:
-              ref.watch(agentOwnersProvider).asData?.value ?? const {},
-        );
+  if (liveMembers != null) lastMembers.value = liveMembers;
+  final members = scopeMessages == null ? null : lastMembers.value;
+  final userCache = ref.watch(userCacheProvider);
+  final owners = ref.watch(agentOwnersProvider).asData?.value;
+  // The composer rebuilds on every keystroke; rebuild candidates only when
+  // their inputs change.
+  final memberCandidates = useMemoized(
+    () => members == null
+        ? const <MentionCandidate>[]
+        : buildMentionCandidates(
+            members: members,
+            relayAgents: const [],
+            sharedChannelIds: const {},
+            userCache: userCache,
+            ownerByAgentPubkey: owners ?? const {},
+          ),
+    [members, userCache, owners],
+  );
+  final memberAgentsKey = useMemoized(
+    () => [
+      for (final c in memberCandidates)
+        if (c.isAgent && c.isMember) c.pubkey.toLowerCase(),
+    ].join(','),
+    [memberCandidates],
+  );
+  final reply = useMemoized(
+    () => scopeMessages == null || memberAgentsKey.isEmpty
+        ? null
+        : latestAgentReply(
+            scopeMessages,
+            viewer: viewer,
+            agents: memberAgentsKey.split(',').toSet(),
+          ),
+    [scopeMessages, viewer, memberAgentsKey],
+  );
+  final source = agentPrefillSource(own: own, reply: reply);
   final agents = <MentionCandidate>[
     for (final pubkey in source?.pubkeys ?? const <String>[])
       ?memberCandidates
-          .where((c) => c.pubkey == pubkey && c.isAgent && c.isMember)
+          .where(
+            (c) => c.pubkey.toLowerCase() == pubkey && c.isAgent && c.isMember,
+          )
           .firstOrNull,
   ];
   final agentsKey = agents.map((a) => '${a.pubkey}:${a.label}').join(',');
@@ -95,14 +172,13 @@ void _useAgentMentionPrefill({
   }, [controller, source?.messageId]);
 
   useEffect(() {
+    // While the members are still loading, nothing is known yet (not even
+    // whether an agent spoke last), so leave any prefill as it is.
+    if (scopeMessages == null || members == null) return null;
     final prefill = prefillText.value;
-    // The latest message has no agents to carry over (or they all left): take
-    // back an untouched prefill, which describes an older message. While the
-    // members are still loading, nothing is known yet, so leave it.
-    final noAgents =
-        source == null ||
-        source.pubkeys.isEmpty ||
-        (members != null && agents.isEmpty);
+    // No agent to address (or they all left): take back an untouched
+    // prefill, which describes an older message.
+    final noAgents = source == null || agents.isEmpty;
     if (noAgents) {
       if (prefill != null && controller.text == prefill) {
         prefillText.value = null;
