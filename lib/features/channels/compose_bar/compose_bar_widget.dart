@@ -32,6 +32,11 @@ class ComposeBar extends HookConsumerWidget {
   /// The conversation's displayed messages, oldest first; prefills the agents
   /// the viewer's latest one notified. Null turns the prefill off.
   final List<TimelineMessage>? prefillScopeMessages;
+
+  /// When the viewer last spoke outside [prefillScopeMessages], in
+  /// milliseconds: a channel composer passes the viewer's latest thread reply,
+  /// so an agent already answered in its thread is not prefilled.
+  final int? prefillViewerSpokeAtMs;
   const ComposeBar({
     super.key,
     required this.channelId,
@@ -46,6 +51,7 @@ class ComposeBar extends HookConsumerWidget {
     this.onFocusRestorerChanged,
     this.onFocusRequested,
     this.prefillScopeMessages,
+    this.prefillViewerSpokeAtMs,
     required this.onSend,
   });
   @override
@@ -373,6 +379,7 @@ class ComposeBar extends HookConsumerWidget {
       ref: ref,
       channelId: channelId,
       scopeMessages: prefillScopeMessages,
+      viewerSpokeAtMs: prefillViewerSpokeAtMs,
       draftKey: draftKey,
       controller: controller,
       mentionMap: mentionMap,

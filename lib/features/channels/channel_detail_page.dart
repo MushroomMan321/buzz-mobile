@@ -662,6 +662,21 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
           : formatTimeline(events, currentPubkey: currentPubkey),
       [events, currentPubkey, resolvedChannel.isForum],
     );
+    // The viewer's latest thread reply: the channel composer's messages are
+    // top-level only, so this tells it which agents were already answered.
+    final viewerThreadReplyAtMs = useMemoized(() {
+      final me = currentPubkey?.toLowerCase();
+      int? latest;
+      for (final message in timelineMessages) {
+        if (message.rootId == null || message.pubkey.toLowerCase() != me) {
+          continue;
+        }
+        if (latest == null || message.createdAtMs > latest) {
+          latest = message.createdAtMs;
+        }
+      }
+      return latest;
+    }, [timelineMessages, currentPubkey]);
     final timelineEntries = buildMainTimelineEntries(
       // End events still update the original card through allMessages.
       timelineMessages
@@ -938,6 +953,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                                 for (final entry in timelineEntries)
                                   entry.message,
                               ],
+                        prefillViewerSpokeAtMs: viewerThreadReplyAtMs,
                         onFocusRestorerChanged: (restoreFocus) =>
                             restoreComposerFocus.value = restoreFocus,
                         channelName: resolvedChannel.isDm

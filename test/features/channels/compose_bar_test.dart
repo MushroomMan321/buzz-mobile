@@ -231,6 +231,7 @@ Widget _buildComposeBar({
   List<OwnedAgentDirectoryEntry>? ownedAgents,
   bool ownedAgentsUnknown = false,
   List<TimelineMessage>? prefillScopeMessages,
+  int? prefillViewerSpokeAtMs,
   List<Override> overrides = const [],
   Widget Function(Widget page)? wrapPage,
 }) {
@@ -250,6 +251,7 @@ Widget _buildComposeBar({
               onFocusRestorerChanged: onFocusRestorerChanged,
               onFocusRequested: onFocusRequested,
               prefillScopeMessages: prefillScopeMessages,
+              prefillViewerSpokeAtMs: prefillViewerSpokeAtMs,
               onSend: onSend,
             );
             if (viewPadding == null) return composeBar;

@@ -36,15 +36,21 @@ part of '../compose_bar.dart';
 ///
 /// [messages] are in display order, oldest first, as for
 /// [latestOwnMessageMentions]. [agents] holds lowercase pubkeys.
+/// [viewerSpokeAtMs] is when the viewer last spoke outside [messages] (as in
+/// a thread, from the channel composer); agents before then were answered.
 ({String messageId, String pubkey})? latestAgentReply(
   List<TimelineMessage> messages, {
   required String? viewer,
   required Set<String> agents,
+  int? viewerSpokeAtMs,
 }) {
   final me = viewer?.toLowerCase();
   if (me == null || me.isEmpty || agents.isEmpty) return null;
   for (final message in messages.reversed) {
     if (message.isSystem) continue;
+    if (viewerSpokeAtMs != null && message.createdAtMs <= viewerSpokeAtMs) {
+      return null;
+    }
     final author = message.pubkey.toLowerCase();
     if (author == me) return null;
     if (agents.contains(author)) {
@@ -86,6 +92,7 @@ void _useAgentMentionPrefill({
   required WidgetRef ref,
   required String channelId,
   required List<TimelineMessage>? scopeMessages,
+  required int? viewerSpokeAtMs,
   required String draftKey,
   required _MarkdownEditingController controller,
   required ObjectRef<Map<String, MentionCandidate>> mentionMap,
@@ -142,8 +149,9 @@ void _useAgentMentionPrefill({
             scopeMessages,
             viewer: viewer,
             agents: memberAgentsKey.split(',').toSet(),
+            viewerSpokeAtMs: viewerSpokeAtMs,
           ),
-    [scopeMessages, viewer, memberAgentsKey],
+    [scopeMessages, viewer, memberAgentsKey, viewerSpokeAtMs],
   );
   final source = agentPrefillSource(own: own, reply: reply);
   final agents = <MentionCandidate>[

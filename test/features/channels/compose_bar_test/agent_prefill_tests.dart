@@ -67,6 +67,16 @@ void agentPrefillTests() {
       ]),
       '2: $scout,$ranger',
     );
+    // An agent the viewer answered elsewhere (in its thread) is not.
+    expect(
+      latestAgentReply(
+        [message('1', scout)],
+        viewer: viewer,
+        agents: agents,
+        viewerSpokeAtMs: 10 * 1000,
+      ),
+      isNull,
+    );
     // A person or system row is no agent.
     expect(
       latestAgentReply(
@@ -95,6 +105,7 @@ void agentPrefillTests() {
       final ranger = 'c' * 64;
       final person = 'b' * 64;
       var scope = <TimelineMessage>[];
+      int? spokeAtMs;
       List<String>? sent;
       TimelineMessage message(String id, String author, int at) =>
           TimelineMessage(
@@ -131,6 +142,7 @@ void agentPrefillTests() {
           ),
         ],
         prefillScopeMessages: scope,
+        prefillViewerSpokeAtMs: spokeAtMs,
         onSend: (_, mentions, {mediaTags = const []}) async => sent = mentions,
       );
       bool shows(String text) => find.text(text).evaluate().isNotEmpty;
@@ -193,6 +205,13 @@ void agentPrefillTests() {
       await tester.pumpWidget(build());
       await tester.pumpAndSettle();
       expect(text(), '@Ranger ');
+
+      // Answering it in its thread (as the channel composer learns) drops
+      // Ranger; the viewer's own latest top-level tags apply again.
+      spokeAtMs = 60 * 1000;
+      await tester.pumpWidget(build());
+      await tester.pumpAndSettle();
+      expect(text(), '@Scout ');
     },
   );
 
